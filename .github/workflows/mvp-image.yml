@@ -1,0 +1,92 @@
+name: HyperLevel MVP image
+
+on:
+  push:
+    branches: [localization/pt-br]
+    paths:
+      - '.github/workflows/mvp-image.yml'
+      - '.dockerignore'
+      - 'Dockerfile'
+      - 'package*.json'
+      - 'tsconfig*.json'
+      - 'vite.config.ts'
+      - 'scripts/**'
+      - 'server/**'
+      - 'web/**'
+      - 'bridge/**'
+      - 'LICENSE'
+      - 'NOTICE'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: hyperlevel-mvp-image
+  cancel-in-progress: false
+
+jobs:
+  image:
+    if: github.repository == 'VinnyScrouth182/GoHyperLevel' && github.ref == 'refs/heads/localization/pt-br'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      IMAGE: ghcr.io/vinnyscrouth182/gohyperlevel
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Identify version
+        id: version
+        run: echo "tag=$(node -p "require('./package.json').version")-mvp.${GITHUB_SHA}" >> "$GITHUB_OUTPUT"
+
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+
+      - name: Build candidate
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
+        with:
+          context: .
+          platforms: linux/amd64
+          load: true
+          tags: hyperlevel-mvp:smoke
+          cache-from: type=gha,scope=hyperlevel-mvp
+          cache-to: type=gha,mode=max,scope=hyperlevel-mvp
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+
+      - name: Check startup with synthetic empty data
+        run: |
+          docker run -d --name hyperlevel-smoke --memory 1g --memory-swap 1g --cpus 1 --pids-limit 128 \
+            --user 1000:1000 --cap-drop ALL --security-opt no-new-privileges \
+            -e PGHL_HOST=0.0.0.0 -e PGHL_BEHIND_PROXY=0 -e PGHL_BACKUPS=0 \
+            -p 127.0.0.1:24700:4700 hyperlevel-mvp:smoke
+          trap 'docker rm -fv hyperlevel-smoke >/dev/null' EXIT
+          if ! curl -fsS --retry 30 --retry-delay 2 --retry-all-errors http://127.0.0.1:24700/healthz; then
+            docker logs --tail 80 hyperlevel-smoke
+            exit 1
+          fi
+          curl -fsS http://127.0.0.1:24700/api/version
+
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Publish tested image
+        env:
+          VERSION_TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          version_ref="$IMAGE:$VERSION_TAG"
+          sha_ref="$IMAGE:sha-$GITHUB_SHA"
+          docker tag hyperlevel-mvp:smoke "$version_ref"
+          docker tag hyperlevel-mvp:smoke "$sha_ref"
+          docker push "$version_ref"
+          docker push "$sha_ref"
+          digest="$(docker image inspect "$version_ref" --format '{{index .RepoDigests 0}}')"
+          [[ "$digest" =~ ^ghcr\.io/vinnyscrouth182/gohyperlevel@sha256:[a-f0-9]{64}$ ]]
+          printf 'Image: `%s`\n\nSHA tag: `%s`\n\nDeploy: `%s`\n' "$version_ref" "$sha_ref" "$digest" >> "$GITHUB_STEP_SUMMARY"
+
