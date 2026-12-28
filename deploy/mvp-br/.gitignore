@@ -1,0 +1,5 @@
+/state/
+/state.before-*/
+/.restore.*/
+/backups/
+/.ops.lock
